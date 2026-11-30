@@ -22,7 +22,7 @@ RUN New-Item -ItemType Directory -Path 'C:\\ni\\resources' -Force
 COPY ["Resources/Windows Resources", "C:/ni/resources/"]
 
 # Install NIPKG Manager
-RUN Start-Process -wait C:\\ni\\resources\\install.exe -ArgumentList '--passive', \
+RUN Start-Process -wait C:\\ni\\resources\\NIPackageManager26.8.1.exe -ArgumentList '--passive', \
     '--accept-eulas',    \
     '--no-shortcuts',    \
     '--no-start-menu',   \
