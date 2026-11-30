@@ -40,7 +40,6 @@ RUN setx PATH \"%PATH%;C:\\Program Files\\National Instruments\\NI Package Manag
 SHELL ["cmd", "/S", "/C"]
 RUN (nipkg feed-add --name=LV%LV_YEAR% %LV_FEED_LOCATION%) && \
     (nipkg feed-update) && \
-    (nipkg install --accept-eulas -y ni-offline-help-viewer        || echo "ni-offline-help-viewer failed (ignored)") && \
     (nipkg install --accept-eulas -y ni-labview-%LV_YEAR%-core-en  || echo "ni-labview-core failed (ignored)") && \
     (nipkg install --accept-eulas -y ni-viawin-labview-support     || echo "ni-viawin-labview-support failed (ignored)") && \
     (nipkg install --accept-eulas -y ni-labview-command-line-interface-x86  || echo "ni-labview-command-line-interface-x86 failed (ignored)") && \
