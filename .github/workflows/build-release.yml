@@ -1,0 +1,123 @@
+
+name: Build and Release LabVIEW Container
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: labview-container-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on:
+      - self-hosted
+      - Windows
+      - X64
+      - windows-docker
+      - labview
+
+    timeout-minutes: 180
+
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Verify Docker environment
+        run: |
+          docker version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+          $os = docker info --format '{{.OSType}}'
+
+          if ($LASTEXITCODE -ne 0 -or $os -ne "windows") {
+            throw "Docker must be running in Windows container mode"
+          }
+
+      - name: Set image name and version
+        run: |
+          $image = "ghcr.io/$($env:GITHUB_REPOSITORY.ToLower())"
+
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $version = $env:GITHUB_REF_NAME
+          } else {
+            $version = "build-$env:GITHUB_RUN_NUMBER"
+          }
+
+          "IMAGE_NAME=$image" >> $env:GITHUB_ENV
+          "IMAGE_TAG=$version" >> $env:GITHUB_ENV
+
+      - name: Build LabVIEW container
+        run: |
+          docker compose build labview
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Test container
+        run: |
+          $image = "${env:IMAGE_NAME}:${env:IMAGE_TAG}"
+
+          docker run --rm --entrypoint cmd.exe $image /c ver
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Container test failed"
+          }
+
+      - name: Login to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $env:GHCR_TOKEN | docker login ghcr.io `
+            --username $env:GITHUB_ACTOR `
+            --password-stdin
+
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Publish versioned image
+        run: |
+          docker push "${env:IMAGE_NAME}:${env:IMAGE_TAG}"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Publish latest image
+        if: github.ref_type == 'tag'
+        run: |
+          docker tag `
+            "${env:IMAGE_NAME}:${env:IMAGE_TAG}" `
+            "${env:IMAGE_NAME}:latest"
+
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+          docker push "${env:IMAGE_NAME}:latest"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Create GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = $env:IMAGE_TAG
+          $image = "${env:IMAGE_NAME}:${version}"
+
+          gh release create $version `
+            --title "LabVIEW Container $version" `
+            --generate-notes `
+            --notes "Docker image: $image" `
+            --verify-tag
+
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Logout from container registry
+        if: always()
+        run: |
+          docker logout ghcr.io
