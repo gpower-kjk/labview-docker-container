@@ -1,0 +1,48 @@
+
+name: Test Windows Docker Runner
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on:
+      - self-hosted
+      - Windows
+      - X64
+      - docker
+
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - name: Verify Windows runner
+        run: |
+          hostname
+          whoami
+
+      - name: Verify Docker
+        run: |
+          docker version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Verify Docker Compose
+        run: |
+          docker compose version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Verify Windows container mode
+        run: |
+          $os = docker info --format '{{.OSType}}'
+
+          if ($LASTEXITCODE -ne 0 -or $os -ne "windows") {
+            throw "Docker is not running in Windows container mode"
+          }
+
+          Write-Host "Windows container mode verified"
+
+      - name: Verify GitHub CLI
+        run: |
+          gh --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
