@@ -137,9 +137,20 @@ jobs:
             }
             throw "Headless LabVIEW is still running, but VI Server did not listen on 127.0.0.1:$port."
           }
-          $cliProcess = Start-Process -FilePath $cli -ArgumentList @(
-            '-OperationName', 'CloseLabVIEW', '-PortNumber', $port, '-LogToConsole', 'true', '-Headless'
-          ) -NoNewWindow -Wait -PassThru
+          Write-Host "TCP probe succeeded on 127.0.0.1:$port. Checking the VI Server session with LabVIEWCLI."
+          $cliArguments = @(
+            '-OperationName', 'CloseLabVIEW', '-LabVIEWPath', ('"{0}"' -f $labview),
+            '-PortNumber', $port, '-LogToConsole', 'true', '-Headless'
+          )
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $cliProcess = Start-Process -FilePath $cli -ArgumentList $cliArguments -NoNewWindow -Wait -PassThru
+            if ($cliProcess.ExitCode -ne -350000 -or $attempt -eq 3 -or $process.HasExited) { break }
+            Write-Host "VI Server session could not be established on attempt $attempt. Retrying in 3 seconds."
+            Start-Sleep -Seconds 3
+          }
+          if ($cliProcess.ExitCode -eq -350000) {
+            throw "LabVIEWCLI could not establish a VI Server session on port $port. Check VI Server Machine Access for localhost in $preferences."
+          }
           if ($cliProcess.ExitCode -ne 0) {
             throw "LabVIEW CLI failed with exit code $($cliProcess.ExitCode)."
           }
