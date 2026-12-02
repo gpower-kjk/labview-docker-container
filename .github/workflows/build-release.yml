@@ -81,8 +81,8 @@ jobs:
           New-Item -ItemType Directory -Path $compileDirectory -Force | Out-Null
 
           $cliArguments = @(
-            '-OperationName', 'MassCompile', '-DirectoryToCompile', ('"{0}"' -f $compileDirectory),
-            '-LabVIEWPath', ('"{0}"' -f $labview), '-LogToConsole', 'true'
+            '-OperationName', 'MassCompile', '-DirectoryToCompile', $compileDirectory,
+            '-LabVIEWPath', $labview, '-LogToConsole', 'true'
           )
           if ($env:LABVIEW_VI_SERVER_PORT) {
             $cliArguments += @('-PortNumber', $env:LABVIEW_VI_SERVER_PORT)
@@ -90,10 +90,10 @@ jobs:
           $cliArguments += '-Headless'
 
           Write-Output "Running LabVIEWCLI MassCompile -Headless inside $env:COMPUTERNAME."
-          $result = Start-Process -FilePath $cli -ArgumentList $cliArguments -NoNewWindow -PassThru
-          $result.WaitForExit()
-          if ($result.ExitCode -ne 0) {
-            throw "LabVIEWCLI MassCompile exited with code $($result.ExitCode)."
+          & $cli @cliArguments | Out-Host
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            throw "LabVIEWCLI MassCompile exited with code $exitCode."
           }
           Write-Output 'LabVIEWCLI MassCompile completed successfully.'
           '@
