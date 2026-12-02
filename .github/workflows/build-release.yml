@@ -22,8 +22,7 @@ jobs:
       - self-hosted
       - Windows
       - X64
-      - windows-docker
-      - labview
+      - docker
 
     timeout-minutes: 180
 
