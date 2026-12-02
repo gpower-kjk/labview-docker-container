@@ -68,26 +68,53 @@ jobs:
         id: smoke
         timeout-minutes: 5
         env:
-          LABVIEW_VI_SERVER_PORT: ${{ vars.LABVIEW_VI_SERVER_PORT || '3363' }}
+          LABVIEW_VI_SERVER_PORT: ${{ vars.LABVIEW_VI_SERVER_PORT }}
         run: |
           $image = "${env:IMAGE_NAME}:${env:IMAGE_TAG}"
           $container = "labview-smoke-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           $smokeTest = @'
           $ErrorActionPreference = 'Stop'
-          $port = [int]$env:LABVIEW_VI_SERVER_PORT
-          $labview = "C:\Program Files\National Instruments\LabVIEW $env:LV_YEAR\LabVIEW.exe"
+          $ProgressPreference = 'SilentlyContinue'
+          Write-Host "Inside the Windows test container (hostname: $env:COMPUTERNAME)."
+          $labviewDirectory = "C:\Program Files\National Instruments\LabVIEW $env:LV_YEAR"
+          $labview = Join-Path $labviewDirectory 'LabVIEW.exe'
+          $preferences = Join-Path $labviewDirectory 'LabVIEW.ini'
           $cli = 'C:\Program Files (x86)\National Instruments\Shared\LabVIEW CLI\LabVIEWCLI.exe'
-          foreach ($executable in $labview, $cli) {
-            if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
-              throw "Required executable is missing: $executable"
+          foreach ($file in $labview, $preferences, $cli) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "Required file missing from image: $file"
             }
           }
 
-          $process = Start-Process -FilePath $labview -PassThru
+          $settings = @{}
+          $section = ''
+          foreach ($line in Get-Content -LiteralPath $preferences) {
+            if ($line -match '^\s*\[([^\]]+)\]\s*$') {
+              $section = $Matches[1]
+            } elseif ($section -eq 'LabVIEW' -and $line -match '^\s*(server\.tcp\.(?:enabled|port))\s*=\s*(.*?)\s*$') {
+              $settings[$Matches[1]] = $Matches[2]
+            }
+          }
+
+          if ($settings['server.tcp.enabled'] -ne 'True') {
+            throw "Enable VI Server TCP/IP in the image. Set server.tcp.enabled=True under [LabVIEW] in $preferences."
+          }
+          $port = 3363
+          if ($settings.ContainsKey('server.tcp.port') -and (
+              -not [int]::TryParse($settings['server.tcp.port'], [ref]$port) -or $port -lt 1 -or $port -gt 65535)) {
+            throw "Invalid server.tcp.port in $preferences. Use a port from 1 to 65535."
+          }
+          if ($env:LABVIEW_VI_SERVER_PORT -and $env:LABVIEW_VI_SERVER_PORT -ne [string]$port) {
+            throw "LABVIEW_VI_SERVER_PORT is $env:LABVIEW_VI_SERVER_PORT, but $preferences configures port $port."
+          }
+
+          Write-Host "Starting LabVIEW with $preferences (VI Server TCP port $port)."
+          $process = Start-Process -FilePath $labview -WorkingDirectory $labviewDirectory `
+            -ArgumentList "-pref `"$preferences`"" -PassThru
           $deadline = (Get-Date).AddSeconds(90)
           $ready = $false
           do {
-            if ($process.HasExited) { throw 'LabVIEW exited during startup.' }
+            if ($process.HasExited) { throw "LabVIEW exited during startup with code $($process.ExitCode)." }
             $connection = New-Object System.Net.Sockets.TcpClient
             try {
               $connection.Connect('127.0.0.1', $port)
@@ -99,7 +126,11 @@ jobs:
             }
           } until ($ready -or (Get-Date) -ge $deadline)
 
-          if (-not $ready) { throw "LabVIEW VI Server did not listen on port $port." }
+          if (-not $ready) {
+            $sockets = netstat.exe -ano | Select-String "\s+$($process.Id)\s*$"
+            if ($sockets) { $sockets | Write-Host } else { Write-Host 'LabVIEW has no open TCP or UDP sockets.' }
+            throw "LabVIEW is still running, but VI Server did not listen on 127.0.0.1:$port using $preferences. Check for an activation or first-launch dialog."
+          }
           $cliProcess = Start-Process -FilePath $cli -ArgumentList @(
             '-OperationName', 'CloseLabVIEW', '-PortNumber', $port, '-LogToConsole', 'true'
           ) -NoNewWindow -Wait -PassThru
@@ -110,6 +141,7 @@ jobs:
           '@
 
           $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($smokeTest))
+          Write-Host "Starting test container $container from $image."
           docker run --rm --name $container --env LABVIEW_VI_SERVER_PORT `
             --entrypoint powershell.exe $image -NoProfile -NonInteractive -EncodedCommand $encoded
           if ($LASTEXITCODE -ne 0) { throw 'LabVIEW startup or VI Server test failed.' }
