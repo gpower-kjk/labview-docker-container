@@ -1,0 +1,6 @@
+services:
+  labview:
+    image: ${IMAGE_NAME:-labview}:${IMAGE_TAG:-local}
+    build:
+      context: ./build
+      dockerfile: Dockerfile-windows
