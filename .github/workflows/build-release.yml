@@ -1,11 +1,9 @@
-
 name: Build and Release LabVIEW Container
 
 on:
   push:
     tags:
       - 'v*'
-
   workflow_dispatch:
 
 permissions:
@@ -14,18 +12,12 @@ permissions:
 
 concurrency:
   group: labview-container-build
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   build:
-    runs-on:
-      - self-hosted
-      - Windows
-      - X64
-      - docker
-
+    runs-on: [self-hosted, Windows, X64, docker]
     timeout-minutes: 180
-
     defaults:
       run:
         shell: powershell
@@ -33,90 +25,187 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Verify Docker environment
         run: |
-          docker version
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-
           $os = docker info --format '{{.OSType}}'
-
-          if ($LASTEXITCODE -ne 0 -or $os -ne "windows") {
-            throw "Docker must be running in Windows container mode"
+          if ($LASTEXITCODE -ne 0 -or $os -ne 'windows') {
+            throw 'Docker must be reachable and running in Windows container mode.'
           }
 
       - name: Set image name and version
         run: |
-          $image = "ghcr.io/$($env:GITHUB_REPOSITORY.ToLower())"
+          $image = "ghcr.io/$($env:GITHUB_REPOSITORY.ToLowerInvariant())"
+          $version = "build-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 
-          if ($env:GITHUB_REF_TYPE -eq "tag") {
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
             $version = $env:GITHUB_REF_NAME
-          } else {
-            $version = "build-$env:GITHUB_RUN_NUMBER"
+            $number = '(?:0|[1-9][0-9]*)'
+            $identifier = "(?:$number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+            $pattern = "\Av$number\.$number\.$number(?:-$identifier(?:\.$identifier)*)?\z"
+            if ($version.Length -gt 128 -or $version -cnotmatch $pattern) {
+              throw "Use vMAJOR.MINOR.PATCH with an optional prerelease suffix and no build metadata. Got '$version'."
+            }
           }
 
-          "IMAGE_NAME=$image" >> $env:GITHUB_ENV
-          "IMAGE_TAG=$version" >> $env:GITHUB_ENV
+          "IMAGE_NAME=$image", "IMAGE_TAG=$version" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build LabVIEW container
         run: |
-          docker compose build labview
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-
-      - name: Test container
-        run: |
           $image = "${env:IMAGE_NAME}:${env:IMAGE_TAG}"
-
-          docker run --rm --entrypoint cmd.exe $image /c ver
-
-          if ($LASTEXITCODE -ne 0) {
-            throw "Container test failed"
+          $composeImages = docker compose config --images
+          if ($LASTEXITCODE -ne 0 -or $composeImages -cnotcontains $image) {
+            throw "Compose must resolve the image to $image."
           }
 
+          docker compose build labview
+          if ($LASTEXITCODE -ne 0) { throw 'LabVIEW image build failed.' }
+
+      - name: Test LabVIEW startup and VI Server
+        id: smoke
+        timeout-minutes: 5
+        env:
+          LABVIEW_VI_SERVER_PORT: ${{ vars.LABVIEW_VI_SERVER_PORT || '3363' }}
+        run: |
+          $image = "${env:IMAGE_NAME}:${env:IMAGE_TAG}"
+          $container = "labview-smoke-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $smokeTest = @'
+          $ErrorActionPreference = 'Stop'
+          $port = [int]$env:LABVIEW_VI_SERVER_PORT
+          $labview = "C:\Program Files\National Instruments\LabVIEW $env:LV_YEAR\LabVIEW.exe"
+          $cli = 'C:\Program Files (x86)\National Instruments\Shared\LabVIEW CLI\LabVIEWCLI.exe'
+          foreach ($executable in $labview, $cli) {
+            if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+              throw "Required executable is missing: $executable"
+            }
+          }
+
+          $process = Start-Process -FilePath $labview -PassThru
+          $deadline = (Get-Date).AddSeconds(90)
+          $ready = $false
+          do {
+            if ($process.HasExited) { throw 'LabVIEW exited during startup.' }
+            $connection = New-Object System.Net.Sockets.TcpClient
+            try {
+              $connection.Connect('127.0.0.1', $port)
+              $ready = $true
+            } catch [System.Net.Sockets.SocketException] {
+              Start-Sleep -Seconds 1
+            } finally {
+              $connection.Dispose()
+            }
+          } until ($ready -or (Get-Date) -ge $deadline)
+
+          if (-not $ready) { throw "LabVIEW VI Server did not listen on port $port." }
+          $cliProcess = Start-Process -FilePath $cli -ArgumentList @(
+            '-OperationName', 'CloseLabVIEW', '-PortNumber', $port, '-LogToConsole', 'true'
+          ) -NoNewWindow -Wait -PassThru
+          if ($cliProcess.ExitCode -ne 0) {
+            throw "LabVIEW CLI failed with exit code $($cliProcess.ExitCode)."
+          }
+          if (-not $process.WaitForExit(15000)) { throw 'LabVIEW did not close through the CLI.' }
+          '@
+
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($smokeTest))
+          docker run --rm --name $container --env LABVIEW_VI_SERVER_PORT `
+            --entrypoint powershell.exe $image -NoProfile -NonInteractive -EncodedCommand $encoded
+          if ($LASTEXITCODE -ne 0) { throw 'LabVIEW startup or VI Server test failed.' }
+
+      - name: Clean up interrupted smoke test
+        if: ${{ always() && (steps.smoke.outcome == 'failure' || steps.smoke.outcome == 'cancelled') }}
+        continue-on-error: true
+        run: |
+          docker rm --force "labview-smoke-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+
       - name: Login to GitHub Container Registry
+        id: registry
+        if: github.event_name == 'push'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $env:GHCR_TOKEN | docker login ghcr.io `
-            --username $env:GITHUB_ACTOR `
-            --password-stdin
-
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $env:GHCR_TOKEN | docker login ghcr.io --username $env:GITHUB_ACTOR --password-stdin
+          if ($LASTEXITCODE -ne 0) { throw 'GHCR login failed.' }
 
       - name: Publish versioned image
+        if: github.event_name == 'push'
         run: |
-          docker push "${env:IMAGE_NAME}:${env:IMAGE_TAG}"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $image = "${env:IMAGE_NAME}:${env:IMAGE_TAG}"
+          $imageId = docker image inspect --format '{{.Id}}' $image
+          if ($LASTEXITCODE -ne 0) { throw "Cannot find the tested image $image." }
 
-      - name: Publish latest image
-        if: github.ref_type == 'tag'
-        run: |
-          docker tag `
-            "${env:IMAGE_NAME}:${env:IMAGE_TAG}" `
-            "${env:IMAGE_NAME}:latest"
+          # Windows PowerShell wraps redirected native stderr in error records.
+          $manifestOutput = & {
+            $ErrorActionPreference = 'Continue'
+            docker manifest inspect $image 2>&1
+          }
+          $manifestText = $manifestOutput -join "`n"
+          if ($LASTEXITCODE -eq 0) {
+            $manifest = $manifestText | ConvertFrom-Json
+            if ($manifest.config.digest -cne $imageId) {
+              throw "GHCR already has a different or unsupported manifest for $image."
+            }
+            Write-Host "The tested image $image is already published."
+          } elseif ($manifestText -match '(?i)no such manifest|manifest unknown') {
+            docker push $image
+            if ($LASTEXITCODE -ne 0) { throw "Could not push $image." }
+          } else {
+            throw "Could not check the existing GHCR manifest for $image. $manifestText"
+          }
 
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-
-          docker push "${env:IMAGE_NAME}:latest"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-
-      - name: Create GitHub Release
-        if: github.ref_type == 'tag'
+      - name: Create GitHub Release and promote latest
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = $env:IMAGE_TAG
-          $image = "${env:IMAGE_NAME}:${version}"
+          $image = "${env:IMAGE_NAME}:$version"
+          $isPrerelease = $version.Contains('-')
+          $promote = -not $isPrerelease
+          $releases = gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" `
+            --jq '.[] | [.tag_name, .draft, .prerelease] | @tsv'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list existing GitHub Releases.' }
 
-          gh release create $version `
-            --title "LabVIEW Container $version" `
-            --generate-notes `
-            --notes "Docker image: $image" `
-            --verify-tag
+          $alreadyReleased = $false
+          foreach ($release in $releases) {
+            $tag, $draft, $prerelease = $release -split "`t"
+            if ($tag -ceq $version) {
+              if ($draft -eq 'true') { throw "A draft release already exists for $version." }
+              $alreadyReleased = $true
+            }
 
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+            if ($promote -and $draft -eq 'false' -and $prerelease -eq 'false' `
+                -and $tag -cmatch '^v([0-9]+)\.([0-9]+)\.([0-9]+)$') {
+              $published = [System.Numerics.BigInteger[]]($Matches[1], $Matches[2], $Matches[3])
+              $candidate = [System.Numerics.BigInteger[]]($version.Substring(1).Split('.'))
+              for ($index = 0; $index -lt 3; $index++) {
+                if ($published[$index] -ne $candidate[$index]) {
+                  $promote = $published[$index] -lt $candidate[$index]
+                  break
+                }
+              }
+            }
+          }
+
+          if (-not $alreadyReleased) {
+            $releaseArgs = @('release', 'create', $version, '--verify-tag', '--generate-notes',
+              '--title', "LabVIEW Container $version", '--notes', "Docker image: $image")
+            if ($isPrerelease) { $releaseArgs += '--prerelease' }
+            if ($promote) { $releaseArgs += '--latest' } else { $releaseArgs += '--latest=false' }
+            gh @releaseArgs
+            if ($LASTEXITCODE -ne 0) { throw "Could not create release $version." }
+          }
+
+          if ($promote) {
+            $latest = "${env:IMAGE_NAME}:latest"
+            docker tag $image $latest
+            if ($LASTEXITCODE -ne 0) { throw "Could not tag $latest." }
+            docker push $latest
+            if ($LASTEXITCODE -ne 0) { throw "Could not push $latest." }
+          }
 
       - name: Logout from container registry
-        if: always()
-        run: |
-          docker logout ghcr.io
+        if: ${{ always() && steps.registry.outcome == 'success' }}
+        run: docker logout ghcr.io
