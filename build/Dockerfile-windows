@@ -51,7 +51,6 @@ RUN $nipkg = 'C:\Program Files\National Instruments\NI Package Manager\nipkg.exe
     & $nipkg install --accept-eulas -y ni-viawin-labview-support; \
     if ($LASTEXITCODE -ne 0) { Write-Warning ('Optional VI Analyzer support install exited with code {0}.' -f $LASTEXITCODE) }; \
     Invoke-Nipkg install --accept-eulas -y ni-labview-command-line-interface-x86; \
-    
     Invoke-Nipkg feed-remove $feed; \
     Invoke-Nipkg feed-update; \
     $cache = Join-Path $env:ProgramData 'National Instruments\NI Package Manager\packages'; \
