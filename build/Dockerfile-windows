@@ -46,8 +46,8 @@ RUN $nipkg = 'C:\Program Files\National Instruments\NI Package Manager\nipkg.exe
     $feed = 'LV' + $env:LV_YEAR; \
     Invoke-Nipkg feed-add ('--name=' + $feed) $env:LV_FEED_LOCATION; \
     Invoke-Nipkg feed-update; \
-    Invoke-Nipkg install --accept-eulas -y ni-vipm; \
     Invoke-Nipkg install --accept-eulas -y ('ni-labview-' + $env:LV_YEAR + '-core-en'); \
+    Invoke-Nipkg install --accept-eulas -y ni-vipm; \
     & $nipkg install --accept-eulas -y ni-viawin-labview-support; \
     if ($LASTEXITCODE -ne 0) { Write-Warning ('Optional VI Analyzer support install exited with code {0}.' -f $LASTEXITCODE) }; \
     Invoke-Nipkg install --accept-eulas -y ni-labview-command-line-interface-x86; \
