@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      publish_test_image:
+        description: Push the tested image to GHCR under its build tag
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -35,6 +40,12 @@ jobs:
             throw 'Docker must be reachable and running in Windows container mode.'
           }
 
+      - name: Verify GitHub CLI
+        if: github.event_name == 'push'
+        run: |
+          gh --version
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub CLI is required to create a release.' }
+
       - name: Set image name and version
         run: |
           $image = "ghcr.io/$($env:GITHUB_REPOSITORY.ToLowerInvariant())"
@@ -64,7 +75,7 @@ jobs:
           docker compose build labview
           if ($LASTEXITCODE -ne 0) { throw 'LabVIEW image build failed.' }
 
-      - name: Smoke test LabVIEWCLI
+      - name: Check headless LabVIEW startup with LabVIEWCLI
         id: smoke
         timeout-minutes: 5
         env:
@@ -77,6 +88,11 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           $labview = "C:\Program Files\National Instruments\LabVIEW $env:LV_YEAR\LabVIEW.exe"
           $cli = 'C:\Program Files (x86)\National Instruments\Shared\LabVIEW CLI\LabVIEWCLI.exe'
+          foreach ($executable in $labview, $cli) {
+            if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+              throw "Expected executable is missing from the image. Path is $executable"
+            }
+          }
           $compileDirectory = Join-Path $env:TEMP 'labview-cli-smoke'
           New-Item -ItemType Directory -Path $compileDirectory -Force | Out-Null
 
@@ -111,13 +127,19 @@ jobs:
           docker rm --force "labview-smoke-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 
       - name: Login to GitHub Container Registry
-        id: registry
-        if: github.event_name == 'push'
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        if: github.event_name == 'push' || inputs.publish_test_image
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push test image
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_test_image
         run: |
-          $env:GHCR_TOKEN | docker login ghcr.io --username $env:GITHUB_ACTOR --password-stdin
-          if ($LASTEXITCODE -ne 0) { throw 'GHCR login failed.' }
+          $image = "${env:IMAGE_NAME}:${env:IMAGE_TAG}"
+          docker push $image
+          if ($LASTEXITCODE -ne 0) { throw "Could not push $image." }
 
       - name: Publish versioned image
         if: github.event_name == 'push'
@@ -138,7 +160,7 @@ jobs:
               throw "GHCR already has a different or unsupported manifest for $image."
             }
             Write-Host "The tested image $image is already published."
-          } elseif ($manifestText -match '(?i)no such manifest|manifest unknown') {
+          } elseif ($manifestText -match '(?i)no such manifest|manifest unknown|name unknown') {
             docker push $image
             if ($LASTEXITCODE -ne 0) { throw "Could not push $image." }
           } else {
@@ -195,7 +217,3 @@ jobs:
             docker push $latest
             if ($LASTEXITCODE -ne 0) { throw "Could not push $latest." }
           }
-
-      - name: Logout from container registry
-        if: ${{ always() && steps.registry.outcome == 'success' }}
-        run: docker logout ghcr.io

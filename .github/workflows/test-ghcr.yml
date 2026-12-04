@@ -1,11 +1,10 @@
 
-name: Test GHCR Authentication
+name: Test GHCR Login
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: read
   packages: write
 
 jobs:

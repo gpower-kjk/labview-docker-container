@@ -4,3 +4,5 @@ services:
     build:
       context: ./build
       dockerfile: Dockerfile-windows
+      labels:
+        org.opencontainers.image.source: "${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-gpower-kjk/labview-docker-container}"
