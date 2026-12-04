@@ -31,7 +31,7 @@ RUN $installer = Start-Process -Wait -PassThru 'C:\ni\resources\NIPackageManager
     if (-not (Test-Path -LiteralPath (Join-Path $packageManager 'nipkg.exe') -PathType Leaf)) { \
       throw "NI Package Manager was not installed at $packageManager." \
     }; \
-    [Environment]::SetEnvironmentVariable('Path', "$env:Path;$packageManager", 'User')
+    [Environment]::SetEnvironmentVariable('Path', ($env:Path + '; ' + $packageManager), 'User')
 
 # Install required packages before continuing to configure the image.
 RUN $nipkg = 'C:\Program Files\National Instruments\NI Package Manager\nipkg.exe'; \
