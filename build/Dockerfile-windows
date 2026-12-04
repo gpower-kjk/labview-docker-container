@@ -33,24 +33,24 @@ RUN $installer = Start-Process -Wait -PassThru 'C:\ni\resources\NIPackageManager
     }; \
     [Environment]::SetEnvironmentVariable('Path', ($env:Path + '; ' + $packageManager), 'User')
 
-# Install required packages before continuing to configure the image.
+# Install packages and continue on LabVIEW component install failures.
 RUN $nipkg = 'C:\Program Files\National Instruments\NI Package Manager\nipkg.exe'; \
     function Invoke-Nipkg { \
+      param([switch]$WarnOnFailure); \
       & $nipkg @args; \
-      if ($LASTEXITCODE -ne 0) { throw ('nipkg {0} exited with code {1}.' -f ($args -join ' '), $LASTEXITCODE) } \
+      if ($LASTEXITCODE -eq 0) { return }; \
+      $message = 'nipkg {0} exited with code {1}.' -f ($args -join ' '), $LASTEXITCODE; \
+      if ($WarnOnFailure) { Write-Warning $message; return }; \
+      throw $message \
     }; \
     $feed = 'LV' + $env:LV_YEAR; \
     Invoke-Nipkg feed-add ('--name=' + $feed) $env:LV_FEED_LOCATION; \
     Invoke-Nipkg feed-update; \
-    Invoke-Nipkg install --accept-eulas -y ni-labview-2026-executable; \
-    Invoke-Nipkg install --accept-eulas -y ni-labview-2026-vilib; \
-    Invoke-Nipkg install --accept-eulas -y ni-labview-command-line-interface-x86; \
     Invoke-Nipkg install --accept-eulas -y ni-vipm; \
-
-    #Invoke-Nipkg install --accept-eulas -y ('ni-labview-' + $env:LV_YEAR + '-core-en'); \
-    #& $nipkg install --accept-eulas -y ni-viawin-labview-support; \
-    #if ($LASTEXITCODE -ne 0) { Write-Warning ('Optional VI Analyzer support install exited with code {0}.' -f $LASTEXITCODE) }; \
-    #Invoke-Nipkg install --accept-eulas -y ni-labview-command-line-interface-x86; \
+    Invoke-Nipkg install --accept-eulas -y ('ni-labview-' + $env:LV_YEAR + '-core-en'); \
+    & $nipkg install --accept-eulas -y ni-viawin-labview-support; \
+    if ($LASTEXITCODE -ne 0) { Write-Warning ('Optional VI Analyzer support install exited with code {0}.' -f $LASTEXITCODE) }; \
+    Invoke-Nipkg install --accept-eulas -y ni-labview-command-line-interface-x86; \
     
     Invoke-Nipkg feed-remove $feed; \
     Invoke-Nipkg feed-update; \
